@@ -59,6 +59,18 @@ export type AuthState = {
 const TOO_MANY = "Too many attempts. Please try again later.";
 
 /**
+ * Server Actions are public HTTP endpoints, and a hand-built request can call
+ * one with any arguments at all: `[{}]` arrives as `formData === undefined`
+ * and `{}` as a plain object. Every action here checks before reading it, so
+ * a malformed call gets an ordinary refusal instead of a TypeError and a 500.
+ */
+const INVALID_REQUEST: AuthState = { error: "Invalid request. Please reload the page and try again." };
+
+function isFormData(value: unknown): value is FormData {
+  return value instanceof FormData;
+}
+
+/**
  * Messages for refused NEW accounts. A duplicate mailbox is deliberately not
  * listed: telling the requester "an account exists" would turn signup into an
  * oracle for which addresses have accounts, so that case answers with the
@@ -90,6 +102,8 @@ export async function registerWithPassword(
   _prevState: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
+  if (!isFormData(formData)) return INVALID_REQUEST;
+
   const parsed = registerSchema.safeParse({
     name: formData.get("name"),
     email: formData.get("email"),
@@ -265,6 +279,8 @@ const verifyEmailSchema = z.object({
  * Ends in a redirect to /login with the same codes the old GET route used.
  */
 export async function confirmEmailVerification(formData: FormData): Promise<void> {
+  if (!isFormData(formData)) redirect("/login?error=invalid-token");
+
   const parsed = verifyEmailSchema.safeParse({
     email: formData.get("email"),
     token: formData.get("token"),
@@ -300,6 +316,8 @@ export async function loginWithPassword(
   _prevState: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
+  if (!isFormData(formData)) return INVALID_REQUEST;
+
   const parsed = loginSchema.safeParse({
     email: formData.get("email"),
     password: formData.get("password"),
@@ -347,6 +365,8 @@ export async function sendMagicLink(
   _prevState: AuthState,
   formData: FormData,
 ): Promise<AuthState> {
+  if (!isFormData(formData)) return INVALID_REQUEST;
+
   const parsed = magicLinkSchema.safeParse({
     email: formData.get("email"),
   });

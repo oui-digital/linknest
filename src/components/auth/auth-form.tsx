@@ -14,6 +14,7 @@ import {
   registerWithPassword,
   type AuthState,
 } from "@/lib/actions/auth";
+import { withRequestErrors } from "@/components/auth/request-errors";
 import type { TurnstileClientConfig } from "@/lib/turnstile-types";
 
 const initialState: AuthState = {};
@@ -32,7 +33,7 @@ function useTurnstileAction(action: AuthAction, config: TurnstileClientConfig) {
   const [state, formAction, pending] = useActionState(
     async (previous: AuthState, formData: FormData) => {
       try {
-        return await action(previous, formData);
+        return await withRequestErrors(action)(previous, formData);
       } finally {
         widget.current?.reset();
       }
@@ -148,8 +149,10 @@ function MagicLinkForm({ turnstile }: { turnstile: TurnstileClientConfig }) {
   );
 }
 
+const guardedLogin = withRequestErrors(loginWithPassword);
+
 function PasswordLoginForm() {
-  const [state, action, pending] = useActionState(loginWithPassword, initialState);
+  const [state, action, pending] = useActionState(guardedLogin, initialState);
 
   return (
     <form action={action} className="space-y-4">

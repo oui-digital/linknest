@@ -57,7 +57,13 @@ vi.mock("bcryptjs", async () => {
 
 import { db } from "@/lib/db";
 import { accounts, users, verificationTokens } from "@/lib/db/schema";
-import { confirmEmailVerification, registerWithPassword } from "@/lib/actions/auth";
+import {
+  confirmEmailVerification,
+  loginWithPassword,
+  registerWithPassword,
+  sendMagicLink,
+} from "@/lib/actions/auth";
+import { signIn } from "@/lib/auth";
 import { createAuthAdapter } from "@/lib/auth-adapter";
 import { generateVerificationToken } from "@/lib/tokens";
 import { sendVerificationEmail } from "@/lib/email";
@@ -330,3 +336,44 @@ it("the button refuses a malformed token without touching the database", async (
   const [saved] = await db.select().from(users).where(eq(users.id, user.id));
   expect(saved.emailVerified).toBeNull();
 });
+
+// ─── Malformed Server Action calls ──────────────────────────────────────────
+// Actions are public endpoints. A hand-built request can call one with any
+// arguments: `[{}]` reaches the action as formData === undefined, `[{}, {}]`
+// as a plain object. Each must refuse cleanly, before touching anything.
+
+it("every signup action refuses a call without form data, writing nothing", async () => {
+  vi.mocked(signIn).mockClear();
+  vi.mocked(sendVerificationEmail).mockClear();
+  const malformed = [undefined, {}, "email=a@example.test", null] as unknown as FormData[];
+
+  for (const formData of malformed) {
+    for (const [name, action] of [
+      ["registerWithPassword", registerWithPassword],
+      ["loginWithPassword", loginWithPassword],
+      ["sendMagicLink", sendMagicLink],
+    ] as const) {
+      const result = await action({}, formData);
+      expect(result.error, `${name}(${String(formData)})`).toMatch(/Invalid request/);
+      expect(result.success, name).toBeUndefined();
+    }
+    expect(await pressVerifyWith(formData)).toBe("/login?error=invalid-token");
+  }
+
+  expect(signIn).not.toHaveBeenCalled();
+  expect(sendVerificationEmail).not.toHaveBeenCalled();
+  expect(await db.select().from(users)).toHaveLength(0);
+});
+
+async function pressVerifyWith(formData: FormData): Promise<string> {
+  try {
+    await confirmEmailVerification(formData);
+  } catch (error) {
+    const digest = (error as { digest?: unknown }).digest;
+    if (typeof digest === "string" && digest.startsWith("NEXT_REDIRECT")) {
+      return digest.split(";")[2]!;
+    }
+    throw error;
+  }
+  throw new Error("confirmEmailVerification returned without redirecting");
+}
