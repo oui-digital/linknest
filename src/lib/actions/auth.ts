@@ -23,6 +23,7 @@ import {
   IdentityConflictError,
   admitNewAccount,
   claimCanonicalIdentity,
+  isEstablished,
   type AdmissionRefusal,
 } from "@/lib/signup-admission";
 
@@ -112,10 +113,16 @@ export async function registerWithPassword(
   if (!captcha.ok) return { error: TURNSTILE_FAILED_ERROR };
 
   const [existingUser] = await db
-    .select({ id: users.id, emailVerified: users.emailVerified })
+    .select({ id: users.id })
     .from(users)
     .where(eq(users.email, normalizedEmail))
     .limit(1);
+
+  // An account is established once its address is verified OR it has a linked
+  // OAuth account: Auth.js creates Google and GitHub users with emailVerified
+  // NULL, so emailVerified alone would call those accounts "pending" and let a
+  // stranger's signup put a name and a password on them.
+  const established = existingUser ? await isEstablished(db, existingUser.id) : false;
 
   // Admission applies to new addresses only.
   let duplicateMailbox = false;
@@ -144,7 +151,7 @@ export async function registerWithPassword(
       "Check your email to finish setting up your account. If you already have one, sign in instead.",
   };
 
-  if (existingUser?.emailVerified) {
+  if (established) {
     // Deliberately the same generic response as the success path: returning
     // "this email already exists" here turns signup into an account oracle.
     return alreadyRegistered;
@@ -162,22 +169,24 @@ export async function registerWithPassword(
   // stored. A later attempt deletes the earlier token in the same write.
   let token: string;
   if (existingUser) {
-    // The row exists but was never verified, so nobody has proven ownership of
-    // this mailbox yet. Let the latest attempt replace the pending credentials
-    // — otherwise whoever submitted the form first permanently locks the real
-    // owner out of password signup.
+    // The row exists but is not established (never verified, no linked OAuth
+    // account), so nobody has proven ownership of this mailbox yet. Let the
+    // latest attempt replace the pending credentials — otherwise whoever
+    // submitted the form first permanently locks the real owner out of
+    // password signup.
     //
     // The row was read before hashing, unlocked. Re-check it under the row
-    // lock that activation (magic link, OAuth, verify link) also takes: if the
-    // owner activated it meanwhile, the activation discarded any pending
-    // password, and writing ours now would arm a password nobody verified.
+    // lock that activation (magic link, OAuth link, verify link) also takes:
+    // if the owner activated it meanwhile, the activation discarded any
+    // pending password, and writing ours now would arm a password nobody
+    // verified.
     const issued = await db.transaction(async (tx) => {
       const [current] = await tx
-        .select({ emailVerified: users.emailVerified })
+        .select({ id: users.id })
         .from(users)
         .where(eq(users.id, existingUser.id))
         .for("update");
-      if (!current || current.emailVerified) return null;
+      if (!current || (await isEstablished(tx, existingUser.id))) return null;
 
       await tx
         .update(users)
