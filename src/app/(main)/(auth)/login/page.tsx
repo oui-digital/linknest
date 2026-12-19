@@ -56,6 +56,8 @@ function loginErrorMessage(error?: string, reason?: string): string | null {
       return "Verification link expired. Please try again.";
     case "invalid-token":
       return "Invalid verification link.";
+    case "rate-limited":
+      return "Too many attempts. Please try again in a minute.";
     case "identity-conflict":
       return "This mailbox already has a LinkNest account under another form of the address. Sign in with the address you used originally.";
     case "signup_blocked":

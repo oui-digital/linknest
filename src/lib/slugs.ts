@@ -30,6 +30,8 @@ const SYSTEM_SLUGS = new Set([
   "_next",
   "static",
   "subscribe",
+  "check-email",
+  "verify-email",
   // Middleware rewrites app-route handles to /not-found, and /report/[pageId]
   // is a real route; neither may be claimable as a handle.
   "not-found",

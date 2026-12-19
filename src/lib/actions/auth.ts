@@ -4,6 +4,7 @@ import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { eq } from "drizzle-orm";
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import { signIn } from "@/lib/auth";
@@ -21,6 +22,7 @@ import { canonicalizeEmail } from "@/lib/email-normalize";
 import { TURNSTILE_FAILED_ERROR, verifyTurnstileToken } from "@/lib/turnstile";
 import {
   IdentityConflictError,
+  activateVerifiedEmail,
   admitNewAccount,
   claimCanonicalIdentity,
   isEstablished,
@@ -245,6 +247,51 @@ export async function registerWithPassword(
   }
 
   return { success: "Check your email to verify your account." };
+}
+
+// ─── Confirm a password signup's email address ──────────────────────────────
+
+const verifyEmailSchema = z.object({
+  email: z.string().min(1).max(255),
+  token: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+/**
+ * The "Verify email" button on /verify-email. Activation happens only here,
+ * never on opening the link: mail scanners and link previewers fetch every
+ * URL in a message, and a link that activated on GET let any of them arm a
+ * password that someone else registered for the address.
+ *
+ * Ends in a redirect to /login with the same codes the old GET route used.
+ */
+export async function confirmEmailVerification(formData: FormData): Promise<void> {
+  const parsed = verifyEmailSchema.safeParse({
+    email: formData.get("email"),
+    token: formData.get("token"),
+  });
+  if (!parsed.success) redirect("/login?error=invalid-token");
+
+  const rl = await checkRateLimit(authRateLimit, `verify:${await getClientIp()}`);
+  if (!rl.success) redirect("/login?error=rate-limited");
+
+  // The token is checked and spent in the same transaction that activates
+  // the account, under the user row lock (src/lib/signup-admission.ts).
+  //
+  // Verification is where a password signup becomes an established account,
+  // so it is refused when another established account already owns this
+  // mailbox under a different spelling. Only the mailbox owner can hold this
+  // token, so saying so leaks nothing.
+  const result = await activateVerifiedEmail(db, parsed.data);
+  switch (result) {
+    case "ok":
+      redirect("/login?verified=true");
+    case "conflict":
+      redirect("/login?error=identity-conflict");
+    case "not_found":
+      redirect("/login?error=invalid-token");
+    default:
+      redirect("/login?error=expired-token");
+  }
 }
 
 // ─── Login with Email + Password ────────────────────────────────────────────
