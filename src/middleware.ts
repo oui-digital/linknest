@@ -27,6 +27,7 @@ const APP_ROUTES = new Set([
   "/status",
   "/onboarding",
   "/check-email",
+  "/verify-email",
   "/subscribe",
   "/report",
 ]);

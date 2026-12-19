@@ -43,7 +43,7 @@ describe("validateSlug", () => {
   });
 
   it("rejects reserved system and premium slugs", () => {
-    for (const slug of ["dashboard", "api", "login", "admin", "john", "shop"]) {
+    for (const slug of ["dashboard", "api", "login", "admin", "john", "shop", "check-email", "verify-email"]) {
       expect(validateSlug(slug).valid, slug).toBe(false);
       expect(isReservedSlug(slug), slug).toBe(true);
     }

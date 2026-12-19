@@ -136,7 +136,9 @@ export async function sendVerificationEmail({
   to: string;
   token: string;
 }) {
-  const verifyUrl = `${APP_URL}/api/auth/verify-email?token=${token}&email=${encodeURIComponent(to)}`;
+  // A page with a button, not an endpoint that acts on GET: inbox scanners
+  // open every link in a message (src/app/(main)/(auth)/verify-email).
+  const verifyUrl = `${APP_URL}/verify-email?token=${token}&email=${encodeURIComponent(to)}`;
 
   await sendEmail({
     to,

@@ -57,12 +57,32 @@ vi.mock("bcryptjs", async () => {
 
 import { db } from "@/lib/db";
 import { accounts, users, verificationTokens } from "@/lib/db/schema";
-import { registerWithPassword } from "@/lib/actions/auth";
+import { confirmEmailVerification, registerWithPassword } from "@/lib/actions/auth";
 import { createAuthAdapter } from "@/lib/auth-adapter";
 import { generateVerificationToken } from "@/lib/tokens";
 import { sendVerificationEmail } from "@/lib/email";
 import { GET as verifyEmail } from "@/app/api/auth/verify-email/route";
 import { seedUser, truncateAll } from "./helpers";
+
+/**
+ * Press the "Verify email" button: run the Server Action and return the URL
+ * it redirects to. redirect() throws; its digest carries the target.
+ */
+async function pressVerify(email: string, token: string): Promise<string> {
+  const form = new FormData();
+  form.set("email", email);
+  form.set("token", token);
+  try {
+    await confirmEmailVerification(form);
+  } catch (error) {
+    const digest = (error as { digest?: unknown }).digest;
+    if (typeof digest === "string" && digest.startsWith("NEXT_REDIRECT")) {
+      return digest.split(";")[2]!;
+    }
+    throw error;
+  }
+  throw new Error("confirmEmailVerification returned without redirecting");
+}
 
 beforeEach(async () => {
   control.afterLookup = undefined;
@@ -118,11 +138,10 @@ it("a validated verification link cannot activate credentials replaced before ac
     await registerWithPassword({}, form);
   };
 
-  const query = new URLSearchParams({ email: user.email, token: originalToken.token });
-  const res = await verifyEmail(new NextRequest(`http://localhost/api/auth/verify-email?${query}`));
+  const location = await pressVerify(user.email, originalToken.token);
 
   // The registration spent the owner's token, so the old link activates nothing.
-  expect(res.headers.get("location")).toContain("error=expired-token");
+  expect(location).toContain("error=expired-token");
 
   const [saved] = await db.select().from(users).where(eq(users.id, user.id));
   const replacementActivated = Boolean(saved.emailVerified && saved.password)
@@ -229,9 +248,85 @@ it("linking a first OAuth account discards a password nobody verified", async ()
 
   // The stale verify link still marks the address verified, but there is no
   // password left for it to arm.
-  const query = new URLSearchParams({ email: user.email, token: pending.token });
-  await verifyEmail(new NextRequest(`http://localhost/api/auth/verify-email?${query}`));
+  await pressVerify(user.email, pending.token);
 
   const [saved] = await db.select().from(users).where(eq(users.id, user.id));
   expect(saved.password).toBeNull();
+});
+
+// ─── Opening a verification link changes nothing ────────────────────────────
+// Mail scanners and link previewers fetch every URL in a message. Only the
+// button on /verify-email activates an account.
+
+it("opening a verification link (old or new URL) leaves the account unverified", async () => {
+  const user = await seedUser(db, {
+    email: "qa-scanned-link@example.test",
+    emailCanonical: "qa-scanned-link@example.test",
+    password: await bcrypt.hash("qa-pending-password", 12),
+  });
+  const { token } = await generateVerificationToken(user.email);
+  const query = new URLSearchParams({ token, email: user.email });
+
+  // Links in emails sent before the change point at the API route: it only
+  // forwards to the page, keeping the query.
+  const res = await verifyEmail(new NextRequest(`http://localhost/api/auth/verify-email?${query}`));
+  expect(res.status).toBe(303);
+  const forwarded = new URL(res.headers.get("location")!);
+  expect(forwarded.pathname).toBe("/verify-email");
+  expect(forwarded.searchParams.get("token")).toBe(token);
+  expect(forwarded.searchParams.get("email")).toBe(user.email);
+
+  // The page itself renders a form and does not touch the database.
+  const { default: VerifyEmailPage } = await import("@/app/(main)/(auth)/verify-email/page");
+  await VerifyEmailPage({ searchParams: Promise.resolve({ token, email: user.email }) });
+
+  const [saved] = await db.select().from(users).where(eq(users.id, user.id));
+  expect(saved.emailVerified).toBeNull();
+  const tokens = await db
+    .select()
+    .from(verificationTokens)
+    .where(eq(verificationTokens.identifier, user.email));
+  expect(tokens).toHaveLength(1);
+
+  // The button activates it, once.
+  expect(await pressVerify(user.email, token)).toBe("/login?verified=true");
+  expect(await pressVerify(user.email, token)).toContain("error=expired-token");
+  const [verified] = await db.select().from(users).where(eq(users.id, user.id));
+  expect(verified.emailVerified).not.toBeNull();
+});
+
+it("a stranger's pending password does not survive the owner signing in by magic link", async () => {
+  vi.mocked(sendVerificationEmail).mockClear();
+
+  // A stranger registers a password for an address that has no account yet.
+  const form = new FormData();
+  form.set("email", "qa-new-mailbox@example.test");
+  form.set("name", "QA stranger");
+  form.set("password", "qa-stranger-chosen-password");
+  await registerWithPassword({}, form);
+  const [pending] = await db
+    .select()
+    .from(users)
+    .where(eq(users.email, "qa-new-mailbox@example.test"));
+  expect(pending.password).not.toBeNull();
+
+  // The owner's mail scanner opens the verification link. Nothing happens.
+  const { to, token } = vi.mocked(sendVerificationEmail).mock.calls[0]![0];
+  const query = new URLSearchParams({ token, email: to });
+  await verifyEmail(new NextRequest(`http://localhost/api/auth/verify-email?${query}`));
+
+  // The owner later signs in with a magic link, which activates the row and
+  // discards the password nobody verified.
+  await createAuthAdapter(db).updateUser({ id: pending.id, emailVerified: new Date() });
+
+  const [saved] = await db.select().from(users).where(eq(users.id, pending.id));
+  expect(saved.emailVerified).not.toBeNull();
+  expect(saved.password).toBeNull();
+});
+
+it("the button refuses a malformed token without touching the database", async () => {
+  const user = await seedUser(db, { email: "qa-malformed@example.test" });
+  expect(await pressVerify(user.email, "not-a-token")).toBe("/login?error=invalid-token");
+  const [saved] = await db.select().from(users).where(eq(users.id, user.id));
+  expect(saved.emailVerified).toBeNull();
 });
