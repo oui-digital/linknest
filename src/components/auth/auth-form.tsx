@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useRef, useState } from "react";
+import { useActionState, useRef, useState, type ChangeEvent } from "react";
 import Link from "next/link";
 import { OAuthButtons } from "@/components/auth/oauth-buttons";
 import {
@@ -20,6 +20,23 @@ import type { TurnstileClientConfig } from "@/lib/turnstile-types";
 const initialState: AuthState = {};
 
 type AuthAction = (state: AuthState, formData: FormData) => Promise<AuthState>;
+
+/**
+ * A text field that keeps its value when the form is submitted.
+ *
+ * React resets a <form action> after every submission. These forms stay on
+ * screen when the action answers with an error, so an uncontrolled field came
+ * back empty and the visitor had to type it again. Controlled fields are left
+ * alone by that reset. Passwords stay uncontrolled on purpose: they clear
+ * after a failed attempt, and their value never sits in React state.
+ */
+function useKeptField() {
+  const [value, setValue] = useState("");
+  return {
+    value,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => setValue(event.target.value),
+  };
+}
 
 /**
  * A form action gated by Turnstile. The token lives in state and is rendered
@@ -108,6 +125,7 @@ export function AuthForm({
 function MagicLinkForm({ turnstile }: { turnstile: TurnstileClientConfig }) {
   const { state, formAction: action, pending, ready, field, widgetProps } =
     useTurnstileAction(sendMagicLink, turnstile);
+  const email = useKeptField();
 
   if (state.success) {
     return (
@@ -125,6 +143,7 @@ function MagicLinkForm({ turnstile }: { turnstile: TurnstileClientConfig }) {
         </label>
         <input
           id="magic-email"
+          {...email}
           name="email"
           type="email"
           autoComplete="email"
@@ -153,6 +172,7 @@ const guardedLogin = withRequestErrors(loginWithPassword);
 
 function PasswordLoginForm() {
   const [state, action, pending] = useActionState(guardedLogin, initialState);
+  const email = useKeptField();
 
   return (
     <form action={action} className="space-y-4">
@@ -162,6 +182,7 @@ function PasswordLoginForm() {
         </label>
         <input
           id="login-email"
+          {...email}
           name="email"
           type="email"
           autoComplete="email"
@@ -200,6 +221,8 @@ function PasswordLoginForm() {
 function PasswordRegisterForm({ turnstile }: { turnstile: TurnstileClientConfig }) {
   const { state, formAction: action, pending, ready, field, widgetProps } =
     useTurnstileAction(registerWithPassword, turnstile);
+  const name = useKeptField();
+  const email = useKeptField();
 
   if (state.success) {
     return (
@@ -217,6 +240,7 @@ function PasswordRegisterForm({ turnstile }: { turnstile: TurnstileClientConfig 
         </label>
         <input
           id="register-name"
+          {...name}
           name="name"
           type="text"
           autoComplete="name"
@@ -231,6 +255,7 @@ function PasswordRegisterForm({ turnstile }: { turnstile: TurnstileClientConfig 
         </label>
         <input
           id="register-email"
+          {...email}
           name="email"
           type="email"
           autoComplete="email"
