@@ -1,6 +1,6 @@
 import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import type { AdapterAccount, AdapterUser } from "next-auth/adapters";
-import { and, eq, isNull, notExists, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, notExists, sql } from "drizzle-orm";
 import {
   accounts,
   sessions,
@@ -150,6 +150,15 @@ export function createAuthAdapter(db: Db) {
               );
             return "conflict" as const;
           }
+          // Same guard as updateUser: this link is what establishes the row,
+          // so a password still pending on it was never verified by anyone. A
+          // password signup can land between createUser and this call; without
+          // this, its verify link would later arm that password on an account
+          // the OAuth owner already uses.
+          await tx
+            .update(users)
+            .set({ password: null })
+            .where(and(eq(users.id, user.id), isNotNull(users.password)));
         }
 
         await tx.insert(accounts).values(account);

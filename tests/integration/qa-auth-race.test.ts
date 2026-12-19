@@ -56,10 +56,11 @@ vi.mock("bcryptjs", async () => {
 });
 
 import { db } from "@/lib/db";
-import { users } from "@/lib/db/schema";
+import { accounts, users, verificationTokens } from "@/lib/db/schema";
 import { registerWithPassword } from "@/lib/actions/auth";
 import { createAuthAdapter } from "@/lib/auth-adapter";
 import { generateVerificationToken } from "@/lib/tokens";
+import { sendVerificationEmail } from "@/lib/email";
 import { GET as verifyEmail } from "@/app/api/auth/verify-email/route";
 import { seedUser, truncateAll } from "./helpers";
 
@@ -127,4 +128,110 @@ it("a validated verification link cannot activate credentials replaced before ac
   const replacementActivated = Boolean(saved.emailVerified && saved.password)
     && await bcrypt.compare("qa-unverified-replacement-password", saved.password!);
   expect(replacementActivated).toBe(false);
+});
+
+// ─── Accounts established through OAuth ─────────────────────────────────────
+// Auth.js creates Google and GitHub users with email_verified NULL, so
+// "unverified" alone does not mean "nobody owns this row yet".
+
+async function seedGoogleUser(email: string) {
+  const user = await seedUser(db, {
+    email,
+    emailCanonical: email,
+    name: "Real Owner",
+    signupMethod: "google",
+  });
+  await db.insert(accounts).values({
+    userId: user.id,
+    type: "oidc",
+    provider: "google",
+    providerAccountId: `google-${user.id}`,
+  });
+  return user;
+}
+
+it("password signup leaves an account established through OAuth untouched", async () => {
+  vi.mocked(sendVerificationEmail).mockClear();
+  const owner = await seedGoogleUser("qa-google-owner@example.test");
+
+  const form = new FormData();
+  form.set("email", owner.email);
+  form.set("name", "QA stranger-chosen name");
+  form.set("password", "qa-stranger-chosen-password");
+  const response = await registerWithPassword({}, form);
+
+  // Answered like any other already-registered address: no error, no email.
+  expect(response.error).toBeUndefined();
+  expect(response.success).toBeTruthy();
+
+  const [saved] = await db.select().from(users).where(eq(users.id, owner.id));
+  expect(saved.name).toBe("Real Owner");
+  expect(saved.password).toBeNull();
+  expect(saved.emailVerified).toBeNull();
+
+  // No link exists that could arm a password on this account.
+  expect(sendVerificationEmail).not.toHaveBeenCalled();
+  const tokens = await db
+    .select()
+    .from(verificationTokens)
+    .where(eq(verificationTokens.identifier, owner.email));
+  expect(tokens).toHaveLength(0);
+});
+
+it("registration backs off when OAuth links the account while the password is hashing", async () => {
+  vi.mocked(sendVerificationEmail).mockClear();
+  // createUser has committed for a Google sign-up; linkAccount has not run yet.
+  const user = await seedUser(db, {
+    email: "qa-linking-owner@example.test",
+    emailCanonical: "qa-linking-owner@example.test",
+    name: "Real Owner",
+  });
+  const adapter = createAuthAdapter(db);
+
+  // Registration has already seen an unestablished row when hashing starts.
+  control.afterLookup = async () => {
+    await adapter.linkAccount({
+      userId: user.id,
+      type: "oidc",
+      provider: "google",
+      providerAccountId: "google-qa-linking",
+    });
+  };
+
+  const form = new FormData();
+  form.set("email", user.email);
+  form.set("name", "QA stranger-chosen name");
+  form.set("password", "qa-stranger-chosen-password");
+  await registerWithPassword({}, form);
+
+  const [saved] = await db.select().from(users).where(eq(users.id, user.id));
+  expect(saved.name).toBe("Real Owner");
+  expect(saved.password).toBeNull();
+  expect(sendVerificationEmail).not.toHaveBeenCalled();
+});
+
+it("linking a first OAuth account discards a password nobody verified", async () => {
+  // A password signup landed between createUser and linkAccount.
+  const user = await seedUser(db, {
+    email: "qa-pending-then-linked@example.test",
+    emailCanonical: "qa-pending-then-linked@example.test",
+    password: await bcrypt.hash("qa-stranger-chosen-password", 12),
+  });
+  const pending = await generateVerificationToken(user.email);
+  const adapter = createAuthAdapter(db);
+
+  await adapter.linkAccount({
+    userId: user.id,
+    type: "oidc",
+    provider: "google",
+    providerAccountId: "google-qa-pending",
+  });
+
+  // The stale verify link still marks the address verified, but there is no
+  // password left for it to arm.
+  const query = new URLSearchParams({ email: user.email, token: pending.token });
+  await verifyEmail(new NextRequest(`http://localhost/api/auth/verify-email?${query}`));
+
+  const [saved] = await db.select().from(users).where(eq(users.id, user.id));
+  expect(saved.password).toBeNull();
 });
